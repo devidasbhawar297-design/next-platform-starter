@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Foundry Production Manager</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- xlsx-js-style supports real Excel cell styling (colors, borders, bold headers, column widths) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; }
+    input, select, button { font-family: inherit; }
+    input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); cursor: pointer; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo } = React;
+
+    // Initial Admin & Universal Supervisor Setup
+    const DEFAULT_USERS = [
+      { id: 'u1', empId: 'ADMIN', name: 'Plant Admin', password: 'admin123', role: 'Admin', active: true },
+      { id: 'u2', empId: 'SUP01', name: 'Shift Supervisor 1', password: '', role: 'Supervisor', active: true },
+      { id: 'u3', empId: 'SUP02', name: 'Shift Supervisor 2', password: '', role: 'Supervisor', active: true }
+    ];
+
+    const DEFAULT_COMPONENTS = [
+      'U301', '4cyl', 'TGDI', 'Miller', 'K2 3cyl', '1.5D', 
+      '2.2', 'Fiat', '1.4L', 'Tata NA', 'Tata TGDI', 'D15', 'D25'
+    ];
+
+    const DEFAULT_DECORING_MACHINES = [
+      'Pneu Hydro Decoring Machine 1', 'Pneu Hydro Decoring Machine 2',
+      'Tata Decoring Machine 1', 'Tata Decoring Machine 2',
+      'Tata Decoring Machine 3', 'Tata Decoring Machine 4',
+      'Ford Decoring Machine', 'OM611 Decoring Machine', 'Compax Decoring Machine'
+    ];
+
+    const DEFAULT_RCM_MACHINES = [
+      'Pneu Hydro RCM 1', 'Pneu Hydro RCM 2', 'Tata RCM',
+      'Indo Tech 2', 'Indo Tech 3', 'ITL-1', 'Sonicut RCM', 'Ford RCM'
+    ];
+
+    const DEFAULT_HT_FURNACES = ['HT1', 'HT2', 'HT3', 'HT4', 'Unitherm'];
+
+    // Date & Timestamp Helpers (Local Timezone)
+    function getOffsetDateISO(offsetDays = 0) {
+      const d = new Date();
+      d.setDate(d.getDate() + offsetDays);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function formatDisplayDate(isoDate) {
+      if (!isoDate || !isoDate.includes('-')) return isoDate || '-';
+      const parts = isoDate.split('-');
+      if (parts.length !== 3) return isoDate;
+      return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    }
+
+    function getCurrentTimestamp() {
+      const d = new Date();
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      const hh = String(d.getHours()).padStart(2, '0');
+      const min = String(d.getMinutes()).padStart(2, '0');
+      return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
+    }
+
+    function App() {
+      const todayISO = getOffsetDateISO(0);
+      const yesterdayISO = getOffsetDateISO(-1);
+
+      // User & Access Control State
+      const [users, setUsers] = useState(DEFAULT_USERS);
+      const [universalPassword, setUniversalPassword] = useState('foundry2026');
+      const [currentUser, setCurrentUser] = useState(null);
+
+      // Dynamic Master Data State (Admin Managed)
+      const [components, setComponents] = useState(DEFAULT_COMPONENTS);
+      const [decoringMachines, setDecoringMachines] = useState(DEFAULT_DECORING_MACHINES);
+      const [rcmMachines, setRcmMachines] = useState(DEFAULT_RCM_MACHINES);
+      const [htFurnaces, setHtFurnaces] = useState(DEFAULT_HT_FURNACES);
+
+      // Login Form State
+      const [loginEmpId, setLoginEmpId] = useState('');
+      const [loginPass, setLoginPass] = useState('');
+      const [loginShift, setLoginShift] = useState('Shift 1');
+      const [loginDate, setLoginDate] = useState(todayISO);
+      const [loginError, setLoginError] = useState('');
+
+      // Navigation & Global Traceability Filters (including Date Range)
+      const [activeTab, setActiveTab] = useState('dashboard');
+      const [filterDateMode, setFilterDateMode] = useState('ALL'); // ALL, TODAY, YESTERDAY, CUSTOM
+      const [filterDateFrom, setFilterDateFrom] = useState(todayISO);
+      const [filterDateTo, setFilterDateTo] = useState(todayISO);
+      const [filterShift, setFilterShift] = useState('ALL');
+      const [filterComponent, setFilterComponent] = useState('ALL');
+      const [filterMachine, setFilterMachine] = useState('ALL');
+
+      // Production Logs State (with Audit Trail fields: createdAt, editedBy, editedAt)
+      const [decoringLogs, setDecoringLogs] = useState([
+        { id: 101, date: todayISO, shift: 'Shift 1', machine: DEFAULT_DECORING_MACHINES[0], component: 'U301', ok: 85, rej: 3, downtime: 15, reason: 'Core sand jam', sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+      const [rcmLogs, setRcmLogs] = useState([
+        { id: 201, date: todayISO, shift: 'Shift 1', machine: DEFAULT_RCM_MACHINES[0], component: 'U301', ok: 82, rej: 2, downtime: 10, reason: 'Blade check', sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+      const [fettlingLogs, setFettlingLogs] = useState([
+        { id: 301, date: todayISO, shift: 'Shift 1', operator: 'Mahesh G.', component: 'U301', primary: 80, rfd: 78, sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+      const [htLoadLogs, setHtLoadLogs] = useState([
+        { id: 401, date: todayISO, shift: 'Shift 1', furnace: 'HT1', component: 'U301', qty: 80, sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+      const [htUnloadLogs, setHtUnloadLogs] = useState([
+        { id: 501, date: todayISO, shift: 'Shift 1', furnace: 'HT1', component: 'U301', qty: 78, sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+      const [dispatchLogs, setDispatchLogs] = useState([
+        { id: 601, date: todayISO, shift: 'Shift 1', component: 'U301', qty: 78, sup: 'Plant Admin', empId: 'ADMIN', createdAt: getCurrentTimestamp(), editedBy: '', editedAt: '' }
+      ]);
+
+      // Entry Forms + Edit ID Trackers
+      const [decForm, setDecForm] = useState({ machine: DEFAULT_DECORING_MACHINES[0], component: 'U301', ok: '', rej: '', downtime: '0', reason: '' });
+      const [editDecId, setEditDecId] = useState(null);
+
+      const [rcmForm, setRcmForm] = useState({ machine: DEFAULT_RCM_MACHINES[0], component: 'U301', ok: '', rej: '', downtime: '0', reason: '' });
+      const [editRcmId, setEditRcmId] = useState(null);
+
+      const [fetForm, setFetForm] = useState({ operator: '', component: 'U301', primary: '', rfd: '' });
+      const [editFetId, setEditFetId] = useState(null);
+
+      const [htLoadForm, setHtLoadForm] = useState({ furnace: 'HT1', component: 'U301', qty: '' });
+      const [editHtLoadId, setEditHtLoadId] = useState(null);
+
+      const [htUnloadForm, setHtUnloadForm] = useState({ furnace: 'HT1', component: 'U301', qty: '' });
+      const [editHtUnloadId, setEditHtUnloadId] = useState(null);
+
+      const [dispForm, setDispForm] = useState({ component: 'U301', qty: '' });
+      const [editDispId, setEditDispId] = useState(null);
+
+      // Admin User & Master Data Management State
+      const [newUserForm, setNewUserForm] = useState({ empId: '', name: '', password: '', role: 'Supervisor' });
+      const [resetTargetId, setResetTargetId] = useState('');
+      const [resetNewPass, setResetNewPass] = useState('');
+      const [adminMsg, setAdminMsg] = useState('');
+
+      const [newCompName, setNewCompName] = useState('');
+      const [newDecMachine, setNewDecMachine] = useState('');
+      const [newRcmMachine, setNewRcmMachine] = useState('');
+      const [newHtFurnace, setNewHtFurnace] = useState('');
+
+      // Permission Check Helper: Only Admin OR the owner of the entry (matching empId) can edit/delete
+      const canModifyEntry = (entry) => {
+        if (!currentUser || !entry) return false;
+        if (currentUser.role === 'Admin') return true;
+        return String(entry.empId || '').trim().toUpperCase() === String(currentUser.empId || '').trim().toUpperCase();
+      };
+
+      // Real-Time Login Validation
+      const handleLogin = (e) => {
+        e.preventDefault();
+        const enteredId = loginEmpId.trim().toUpperCase();
+        const enteredPass = loginPass.trim();
+
+        const user = users.find(u => u.empId.toUpperCase() === enteredId);
+        if (!user) {
+          setLoginError('Employee ID not registered. Contact Admin for access.');
+          return;
+        }
+        if (!user.active) {
+          setLoginError('Access disabled for this ID. Contact Admin.');
+          return;
+        }
+
+        const isAdmin = user.role === 'Admin';
+        const validIndividual = user.password && user.password === enteredPass;
+        const validUniversal = !isAdmin && universalPassword && enteredPass === universalPassword;
+
+        if (!validIndividual && !validUniversal) {
+          setLoginError(isAdmin ? 'Incorrect Admin Password.' : 'Incorrect Password (use your personal or Universal Password).');
+          return;
+        }
+
+        setLoginError('');
+        setCurrentUser({
+          id: user.id,
+          name: user.name,
+          empId: user.empId,
+          role: user.role,
+          shift: loginShift,
+          date: loginDate
+        });
+      };
+
+      const handleLogout = () => {
+        setCurrentUser(null);
+        setLoginPass('');
+        setActiveTab('dashboard');
+        setEditDecId(null);
+        setEditRcmId(null);
+        setEditFetId(null);
+        setEditHtLoadId(null);
+        setEditHtUnloadId(null);
+        setEditDispId(null);
+      };
+
+      // Admin User Actions
+      const handleAddUser = (e) => {
+        e.preventDefault();
+        const cleanId = newUserForm.empId.trim().toUpperCase();
+        if (!cleanId || !newUserForm.name.trim()) return;
+        if (users.some(u => u.empId.toUpperCase() === cleanId)) {
+          setAdminMsg(`Error: Employee ID ${cleanId} already exists.`);
+          return;
+        }
+        setUsers([...users, {
+          id: 'u_' + Date.now(),
+          empId: cleanId,
+          name: newUserForm.name.trim(),
+          password: newUserForm.password.trim(),
+          role: newUserForm.role,
+          active: true
+        }]);
+        setNewUserForm({ empId: '', name: '', password: '', role: 'Supervisor' });
+        setAdminMsg(`Access granted to ${cleanId}.`);
+      };
+
+      const handleResetUserPassword = (e) => {
+        e.preventDefault();
+        if (!resetTargetId) return;
+        setUsers(users.map(u => u.id === resetTargetId ? { ...u, password: resetNewPass.trim() } : u));
+        setResetNewPass('');
+        setAdminMsg('Password updated successfully.');
+      };
+
+      const toggleUserActive = (id) => {
+        setUsers(users.map(u => u.id === id ? { ...u, active: !u.active } : u));
+      };
+
+      const deleteUser = (id) => {
+        if (window.confirm('Remove this user access permanently?')) {
+          setUsers(users.filter(u => u.id !== id));
+        }
+      };
+
+      // Admin Master Data Actions (Dynamic Components, Machines & Furnaces)
+      const addMasterItem = (val, list, setter, clearFn, label) => {
+        const clean = val.trim();
+        if (!clean) return;
+        if (list.some(item => item.toLowerCase() === clean.toLowerCase())) {
+          setAdminMsg(`${label} "${clean}" already exists.`);
+          return;
+        }
+        setter([...list, clean]);
+        clearFn('');
+        setAdminMsg(`Added ${label}: "${clean}".`);
+      };
+
+      const removeMasterItem = (item, list, setter, label) => {
+        if (list.length <= 1) {
+          setAdminMsg(`At least one ${label} must remain.`);
+          return;
+        }
+        if (window.confirm(`Remove ${label} "${item}" from dropdown lists? (Existing logs remain intact)`)) {
+          setter(list.filter(x => x !== item));
+          setAdminMsg(`Removed ${label}: "${item}".`);
+        }
+      };
+
+      // Traceability + Date-Range Filter Function
+      const applyFilters = (list, hasMachine = false) => {
+        return list.filter(item => {
+          if (filterDateMode === 'TODAY' && item.date !== todayISO) return false;
+          if (filterDateMode === 'YESTERDAY' && item.date !== yesterdayISO) return false;
+          if (filterDateMode === 'CUSTOM') {
+            if (filterDateFrom && item.date < filterDateFrom) return false;
+            if (filterDateTo && item.date > filterDateTo) return false;
+          }
+          if (filterShift !== 'ALL' && item.shift !== filterShift) return false;
+          if (filterComponent !== 'ALL' && item.component !== filterComponent) return false;
+          if (hasMachine && filterMachine !== 'ALL' && item.machine !== filterMachine) return false;
+          return true;
+        });
+      };
+
+      const filteredDec = useMemo(() => applyFilters(decoringLogs, true), [decoringLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent, filterMachine]);
+      const filteredRcm = useMemo(() => applyFilters(rcmLogs, true), [rcmLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent, filterMachine]);
+      const filteredFet = useMemo(() => applyFilters(fettlingLogs, false), [fettlingLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent]);
+      const filteredHtLoad = useMemo(() => applyFilters(htLoadLogs, false), [htLoadLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent]);
+      const filteredHtUnload = useMemo(() => applyFilters(htUnloadLogs, false), [htUnloadLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent]);
+      const filteredDisp = useMemo(() => applyFilters(dispatchLogs, false), [dispatchLogs, filterDateMode, filterDateFrom, filterDateTo, filterShift, filterComponent]);
+
+      // Helper for Audit Trail Display
+      const renderAuditCell = (l) => (
+        <div>
+          <div style={{ color: '#cbd5e1', fontWeight: 500 }}>
+            {l.sup} <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>({l.empId})</span>
+          </div>
+          {l.createdAt && <div style={{ fontSize: '0.68rem', color: '#64748b' }}>Logged: {l.createdAt}</div>}
+          {l.editedBy && (
+            <div style={{ fontSize: '0.68rem', color: '#fbbf24', marginTop: '2px' }}>
+              ✎ Edited: {l.editedBy} @ {l.editedAt}
+            </div>
+          )}
+        </div>
+      );
+
+      // CRUD Handlers with Audit Trail & Strict Role/Owner Check
+      // 1. Decoring
+      const saveDec = (e) => {
+        e.preventDefault();
+        if (decForm.ok === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editDecId) {
+          const target = decoringLogs.find(l => l.id === editDecId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditDecId(null); return; }
+          setDecoringLogs(decoringLogs.map(l => l.id === editDecId ? { ...l, ...decForm, ok: +decForm.ok, rej: +(decForm.rej||0), downtime: +(decForm.downtime||0), editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditDecId(null);
+        } else {
+          setDecoringLogs([{ ...decForm, id: Date.now(), date: currentUser.date, shift: currentUser.shift, ok: +decForm.ok, rej: +(decForm.rej||0), downtime: +(decForm.downtime||0), sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...decoringLogs]);
+        }
+        setDecForm({ machine: decoringMachines[0] || '', component: components[0] || '', ok: '', rej: '', downtime: '0', reason: '' });
+      };
+      const startEditDec = (item) => { if (!canModifyEntry(item)) return; setEditDecId(item.id); setDecForm({ machine: item.machine, component: item.component, ok: item.ok, rej: item.rej, downtime: item.downtime, reason: item.reason }); };
+      const deleteDec = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this Decoring entry?')) setDecoringLogs(decoringLogs.filter(l => l.id !== item.id)); };
+
+      // 2. RCM
+      const saveRcm = (e) => {
+        e.preventDefault();
+        if (rcmForm.ok === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editRcmId) {
+          const target = rcmLogs.find(l => l.id === editRcmId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditRcmId(null); return; }
+          setRcmLogs(rcmLogs.map(l => l.id === editRcmId ? { ...l, ...rcmForm, ok: +rcmForm.ok, rej: +(rcmForm.rej||0), downtime: +(rcmForm.downtime||0), editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditRcmId(null);
+        } else {
+          setRcmLogs([{ ...rcmForm, id: Date.now(), date: currentUser.date, shift: currentUser.shift, ok: +rcmForm.ok, rej: +(rcmForm.rej||0), downtime: +(rcmForm.downtime||0), sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...rcmLogs]);
+        }
+        setRcmForm({ machine: rcmMachines[0] || '', component: components[0] || '', ok: '', rej: '', downtime: '0', reason: '' });
+      };
+      const startEditRcm = (item) => { if (!canModifyEntry(item)) return; setEditRcmId(item.id); setRcmForm({ machine: item.machine, component: item.component, ok: item.ok, rej: item.rej, downtime: item.downtime, reason: item.reason }); };
+      const deleteRcm = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this RCM entry?')) setRcmLogs(rcmLogs.filter(l => l.id !== item.id)); };
+
+      // 3. Fettling
+      const saveFet = (e) => {
+        e.preventDefault();
+        if (!fetForm.operator || fetForm.primary === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editFetId) {
+          const target = fettlingLogs.find(l => l.id === editFetId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditFetId(null); return; }
+          setFettlingLogs(fettlingLogs.map(l => l.id === editFetId ? { ...l, ...fetForm, primary: +fetForm.primary, rfd: +(fetForm.rfd||0), editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditFetId(null);
+        } else {
+          setFettlingLogs([{ ...fetForm, id: Date.now(), date: currentUser.date, shift: currentUser.shift, primary: +fetForm.primary, rfd: +(fetForm.rfd||0), sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...fettlingLogs]);
+        }
+        setFetForm({ operator: '', component: components[0] || '', primary: '', rfd: '' });
+      };
+      const startEditFet = (item) => { if (!canModifyEntry(item)) return; setEditFetId(item.id); setFetForm({ operator: item.operator, component: item.component, primary: item.primary, rfd: item.rfd }); };
+      const deleteFet = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this Fettling entry?')) setFettlingLogs(fettlingLogs.filter(l => l.id !== item.id)); };
+
+      // 4. HT Loading & Unloading
+      const saveHtLoad = (e) => {
+        e.preventDefault();
+        if (htLoadForm.qty === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editHtLoadId) {
+          const target = htLoadLogs.find(l => l.id === editHtLoadId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditHtLoadId(null); return; }
+          setHtLoadLogs(htLoadLogs.map(l => l.id === editHtLoadId ? { ...l, ...htLoadForm, qty: +htLoadForm.qty, editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditHtLoadId(null);
+        } else {
+          setHtLoadLogs([{ ...htLoadForm, id: Date.now(), date: currentUser.date, shift: currentUser.shift, qty: +htLoadForm.qty, sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...htLoadLogs]);
+        }
+        setHtLoadForm({ furnace: htFurnaces[0] || '', component: components[0] || '', qty: '' });
+      };
+      const startEditHtLoad = (item) => { if (!canModifyEntry(item)) return; setEditHtLoadId(item.id); setHtLoadForm({ furnace: item.furnace, component: item.component, qty: item.qty }); };
+      const deleteHtLoad = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this HT Loading entry?')) setHtLoadLogs(htLoadLogs.filter(l => l.id !== item.id)); };
+
+      const saveHtUnload = (e) => {
+        e.preventDefault();
+        if (htUnloadForm.qty === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editHtUnloadId) {
+          const target = htUnloadLogs.find(l => l.id === editHtUnloadId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditHtUnloadId(null); return; }
+          setHtUnloadLogs(htUnloadLogs.map(l => l.id === editHtUnloadId ? { ...l, ...htUnloadForm, qty: +htUnloadForm.qty, editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditHtUnloadId(null);
+        } else {
+          setHtUnloadLogs([{ ...htUnloadForm, id: Date.now(), date: currentUser.date, shift: currentUser.shift, qty: +htUnloadForm.qty, sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...htUnloadLogs]);
+        }
+        setHtUnloadForm({ furnace: htFurnaces[0] || '', component: components[0] || '', qty: '' });
+      };
+      const startEditHtUnload = (item) => { if (!canModifyEntry(item)) return; setEditHtUnloadId(item.id); setHtUnloadForm({ furnace: item.furnace, component: item.component, qty: item.qty }); };
+      const deleteHtUnload = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this HT Unloading entry?')) setHtUnloadLogs(htUnloadLogs.filter(l => l.id !== item.id)); };
+
+      // 5. Dispatch
+      const saveDisp = (e) => {
+        e.preventDefault();
+        if (dispForm.qty === '') return;
+        const nowTs = getCurrentTimestamp();
+        if (editDispId) {
+          const target = dispatchLogs.find(l => l.id === editDispId);
+          if (!canModifyEntry(target)) { alert('Access Denied: You can only edit your own entries.'); setEditDispId(null); return; }
+          setDispatchLogs(dispatchLogs.map(l => l.id === editDispId ? { ...l, component: dispForm.component, qty: +dispForm.qty, editedBy: `${currentUser.name} (${currentUser.empId})`, editedAt: nowTs } : l));
+          setEditDispId(null);
+        } else {
+          setDispatchLogs([{ id: Date.now(), date: currentUser.date, shift: currentUser.shift, component: dispForm.component, qty: +dispForm.qty, sup: currentUser.name, empId: currentUser.empId, createdAt: nowTs, editedBy: '', editedAt: '' }, ...dispatchLogs]);
+        }
+        setDispForm({ component: components[0] || '', qty: '' });
+      };
+      const startEditDisp = (item) => { if (!canModifyEntry(item)) return; setEditDispId(item.id); setDispForm({ component: item.component, qty: item.qty }); };
+      const deleteDisp = (item) => { if (!canModifyEntry(item)) return; if (window.confirm('Delete this Dispatch entry?')) setDispatchLogs(dispatchLogs.filter(l => l.id !== item.id)); };
+
+      // Get Active Date Filter Label for Excel Metadata
+      const getDateFilterLabel = () => {
+        if (filterDateMode === 'TODAY') return `Today (${formatDisplayDate(todayISO)})`;
+        if (filterDateMode === 'YESTERDAY') return `Yesterday (${formatDisplayDate(yesterdayISO)})`;
+        if (filterDateMode === 'CUSTOM') return `${formatDisplayDate(filterDateFrom)} to ${formatDisplayDate(filterDateTo)}`;
+        return 'All Dates';
+      };
+
+      // STYLED COLORFUL MULTI-SHEET EXCEL EXPORT (Includes Audit Trail & Dynamic Components)
+      const exportStyledExcel = () => {
+        if (typeof XLSX === 'undefined') {
+          alert('Excel styling engine is loading. Please try again in a moment.');
+          return;
+        }
+
+        const wb = XLSX.utils.book_new();
+
+        const thinBorder = {
+          top: { style: 'thin', color: { rgb: 'CBD5E1' } },
+          bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+          left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+          right: { style: 'thin', color: { rgb: 'CBD5E1' } }
+        };
+
+        const createStyledSheet = (title, bannerHex, headerHex, headers, rows, totalRow) => {
+          const aoa = [
+            [title],
+            [`Date Filter: ${getDateFilterLabel()}`, `Shift: ${filterShift}`, `Part: ${filterComponent}`, `Exported By: ${currentUser?.name} (${currentUser?.empId}) @ ${getCurrentTimestamp()}`],
+            [],
+            headers,
+            ...rows
+          ];
+          if (totalRow) aoa.push(totalRow);
+
+          const ws = XLSX.utils.aoa_to_sheet(aoa);
+          const colCount = headers.length;
+          ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: colCount - 1 } }];
+
+          for (let c = 0; c < colCount; c++) {
+            const addr = XLSX.utils.encode_cell({ r: 0, c });
+            if (!ws[addr]) ws[addr] = { v: '' };
+            ws[addr].s = {
+              fill: { fgColor: { rgb: bannerHex } },
+              font: { name: 'Calibri', sz: 14, bold: true, color: { rgb: 'FFFFFF' } },
+              alignment: { horizontal: 'left', vertical: 'center' }
+            };
+          }
+
+          for (let c = 0; c < colCount; c++) {
+            const addr = XLSX.utils.encode_cell({ r: 1, c });
+            if (!ws[addr]) ws[addr] = { v: '' };
+            ws[addr].s = {
+              fill: { fgColor: { rgb: 'F1F5F9' } },
+              font: { name: 'Calibri', sz: 10, italic: true, color: { rgb: '334155' } },
+              border: thinBorder
+            };
+          }
+
+          for (let c = 0; c < colCount; c++) {
+            const addr = XLSX.utils.encode_cell({ r: 3, c });
+            if (!ws[addr]) ws[addr] = { v: '' };
+            ws[addr].s = {
+              fill: { fgColor: { rgb: headerHex } },
+              font: { name: 'Calibri', sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
+              alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+              border: thinBorder
+            };
+          }
+
+          rows.forEach((row, rIdx) => {
+            const excelRow = rIdx + 4;
+            const isEven = rIdx % 2 === 1;
+            for (let c = 0; c < colCount; c++) {
+              const addr = XLSX.utils.encode_cell({ r: excelRow, c });
+              if (!ws[addr]) ws[addr] = { v: '' };
+              const isNum = typeof row[c] === 'number';
+              ws[addr].s = {
+                fill: { fgColor: { rgb: isEven ? 'F8FAFC' : 'FFFFFF' } },
+                font: { name: 'Calibri', sz: 10, color: { rgb: '0F172A' }, bold: c === 0 },
+                alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+                border: thinBorder
+              };
+            }
+          });
+
+          if (totalRow) {
+            const totRowIdx = rows.length + 4;
+            for (let c = 0; c < colCount; c++) {
+              const addr = XLSX.utils.encode_cell({ r: totRowIdx, c });
+              if (!ws[addr]) ws[addr] = { v: '' };
+              const isNum = typeof totalRow[c] === 'number';
+              ws[addr].s = {
+                fill: { fgColor: { rgb: 'DCFCE7' } },
+                font: { name: 'Calibri', sz: 11, bold: true, color: { rgb: '14532D' } },
+                alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+                border: {
+                  top: { style: 'medium', color: { rgb: '16A34A' } },
+                  bottom: { style: 'double', color: { rgb: '16A34A' } },
+                  left: thinBorder.left,
+                  right: thinBorder.right
+                }
+              };
+            }
+          }
+
+          ws['!cols'] = headers.map((h, colIdx) => {
+            let maxLen = String(h).length;
+            rows.forEach(r => {
+              const len = r[colIdx] !== null && r[colIdx] !== undefined ? String(r[colIdx]).length : 0;
+              if (len > maxLen) maxLen = len;
+            });
+            if (totalRow && totalRow[colIdx] !== null && totalRow[colIdx] !== undefined) {
+              const tLen = String(totalRow[colIdx]).length;
+              if (tLen > maxLen) maxLen = tLen;
+            }
+            return { wch: Math.max(maxLen + 5, 13) };
+          });
+          ws['!rows'] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 10 }, { hpt: 24 }];
+          return ws;
+        };
+
+        const auditText = (l) => l.editedBy ? `Edited by ${l.editedBy} @ ${l.editedAt}` : '-';
+
+        // Combine dynamic components + any historical components present in logs
+        const allReportComponents = Array.from(new Set([
+          ...components,
+          ...filteredDec.map(l => l.component),
+          ...filteredRcm.map(l => l.component),
+          ...filteredFet.map(l => l.component),
+          ...filteredHtLoad.map(l => l.component),
+          ...filteredHtUnload.map(l => l.component),
+          ...filteredDisp.map(l => l.component)
+        ]));
+
+        // 1. Summary Sheet
+        const sumHeaders = ['Component', 'Decoring OK', 'Decoring Rej', 'RCM OK', 'RCM Rej', 'Fettling Primary', 'Fettling RFD', 'HT Loaded', 'HT Unloaded OK', 'Dispatched Qty'];
+        const sumRows = allReportComponents.map(comp => [
+          comp,
+          filteredDec.filter(l => l.component === comp).reduce((s, l) => s + l.ok, 0),
+          filteredDec.filter(l => l.component === comp).reduce((s, l) => s + l.rej, 0),
+          filteredRcm.filter(l => l.component === comp).reduce((s, l) => s + l.ok, 0),
+          filteredRcm.filter(l => l.component === comp).reduce((s, l) => s + l.rej, 0),
+          filteredFet.filter(l => l.component === comp).reduce((s, l) => s + l.primary, 0),
+          filteredFet.filter(l => l.component === comp).reduce((s, l) => s + l.rfd, 0),
+          filteredHtLoad.filter(l => l.component === comp).reduce((s, l) => s + l.qty, 0),
+          filteredHtUnload.filter(l => l.component === comp).reduce((s, l) => s + l.qty, 0),
+          filteredDisp.filter(l => l.component === comp).reduce((s, l) => s + l.qty, 0)
+        ]);
+        const sumTotal = ['GRAND TOTAL', ...[1,2,3,4,5,6,7,8,9].map(idx => sumRows.reduce((s, r) => s + r[idx], 0))];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('FOUNDRY PRODUCTION & DISPATCH MASTER SUMMARY', '0F172A', '0284C7', sumHeaders, sumRows, sumTotal), 'Summary_Report');
+
+        // 2. Decoring Sheet
+        const decHeaders = ['Date', 'Shift', 'Machine', 'Component', 'OK Qty', 'Rejection Qty', 'Downtime (min)', 'Reason', 'Supervisor', 'Emp ID', 'Logged At', 'Audit Trail'];
+        const decRows = filteredDec.map(l => [formatDisplayDate(l.date), l.shift, l.machine, l.component, l.ok, l.rej, l.downtime, l.reason || '-', l.sup, l.empId, l.createdAt || '-', auditText(l)]);
+        const decTotal = ['TOTAL', '', '', '', decRows.reduce((s, r) => s + r[4], 0), decRows.reduce((s, r) => s + r[5], 0), decRows.reduce((s, r) => s + r[6], 0), '', '', '', '', ''];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('1. DECORING PRODUCTION LOG', '115E59', '0D9488', decHeaders, decRows, decTotal), '1_Decoring');
+
+        // 3. RCM Sheet
+        const rcmHeaders = ['Date', 'Shift', 'Machine', 'Component', 'OK Qty', 'Rejection Qty', 'Downtime (min)', 'Reason', 'Supervisor', 'Emp ID', 'Logged At', 'Audit Trail'];
+        const rcmRows = filteredRcm.map(l => [formatDisplayDate(l.date), l.shift, l.machine, l.component, l.ok, l.rej, l.downtime, l.reason || '-', l.sup, l.empId, l.createdAt || '-', auditText(l)]);
+        const rcmTotal = ['TOTAL', '', '', '', rcmRows.reduce((s, r) => s + r[4], 0), rcmRows.reduce((s, r) => s + r[5], 0), rcmRows.reduce((s, r) => s + r[6], 0), '', '', '', '', ''];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('2. RCM PRODUCTION LOG', '3730A3', '4F46E5', rcmHeaders, rcmRows, rcmTotal), '2_RCM');
+
+        // 4. Fettling Sheet
+        const fetHeaders = ['Date', 'Shift', 'Operator', 'Component', 'Primary Qty', 'RFD Qty', 'Supervisor', 'Emp ID', 'Logged At', 'Audit Trail'];
+        const fetRows = filteredFet.map(l => [formatDisplayDate(l.date), l.shift, l.operator, l.component, l.primary, l.rfd, l.sup, l.empId, l.createdAt || '-', auditText(l)]);
+        const fetTotal = ['TOTAL', '', '', '', fetRows.reduce((s, r) => s + r[4], 0), fetRows.reduce((s, r) => s + r[5], 0), '', '', '', ''];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('3. FETTLING OPERATOR LOG', '581C87', '7E22CE', fetHeaders, fetRows, fetTotal), '3_Fettling');
+
+        // 5. HT Loading Sheet
+        const htLHeaders = ['Date', 'Shift', 'Furnace', 'Component', 'Loaded Qty', 'Supervisor', 'Emp ID', 'Logged At', 'Audit Trail'];
+        const htLRows = filteredHtLoad.map(l => [formatDisplayDate(l.date), l.shift, l.furnace, l.component, l.qty, l.sup, l.empId, l.createdAt || '-', auditText(l)]);
+        const htLTotal = ['TOTAL', '', '', '', htLRows.reduce((s, r) => s + r[4], 0), '', '', '', ''];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('4A. HEAT TREATMENT LOADING LOG', '92400E', 'D97706', htLHeaders, htLRows, htLTotal), '4A_HT_Loading');
+
+        // 6. HT Unloading Sheet
+        const htUHeaders = ['Date', 'Shift', 'Furnace', 'Component', 'Unloaded OK Qty', 'Supervisor', 'Emp ID', 'Logged At', 'Audit Trail'];
+        const htURows = filteredHtUnload.map(l => [formatDisplayDate(l.date), l.shift, l.furnace, l.component, l.qty, l.sup, l.empId, l.createdAt || '-', auditText(l)]);
+        const htUTotal = ['TOTAL', '', '', '', htURows.reduce((s, r) => s + r[4], 0), '', '', '', ''];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('4B. HEAT TREATMENT UNLOADING (OK) LOG', '065F46', '059669', htUHeaders, htURows, htUTotal), '4B_HT_Unloading');
+
+        // 7. Dispatched Sheet (Component Name & Qty Only)
+        const dispHeaders = ['Component Name', 'Dispatched Qty'];
+        const dispRows = filteredDisp.map(l => [l.component, l.qty]);
+        const dispTotal = ['TOTAL', dispRows.reduce((s, r) => s + r[1], 0)];
+        XLSX.utils.book_append_sheet(wb, createStyledSheet('5. DISPATCHED COMPONENTS LOG', '14532D', '16A34A', dispHeaders, dispRows, dispTotal), '5_Dispatched');
+
+        const safeDate = formatDisplayDate(currentUser?.date || todayISO).replace(/[^a-zA-Z0-9-]/g, '_');
+        XLSX.writeFile(wb, `Foundry_Production_Report_${safeDate}.xlsx`);
+      };
+
+      const inputStyle = { width: '100%', padding: '9px', background: '#0f172a', border: '1px solid #334155', color: '#fff', borderRadius: '6px', fontSize: '0.88rem' };
+      const btnStyle = { width: '100%', padding: '10px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer', fontSize: '0.88rem' };
+      const miniBtn = (bg) => ({ background: bg, color: '#fff', border: 'none', padding: '4px 8px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: 600, cursor: 'pointer', marginRight: '4px' });
+      const tagPill = { display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#0f172a', border: '1px solid #334155', color: '#e2e8f0', padding: '4px 8px', borderRadius: '999px', fontSize: '0.76rem' };
+
+      // REAL-TIME LOGIN GATE
+      if (!currentUser) {
+        return (
+          <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', background: '#0b1120' }}>
+            <div style={{ width: '100%', maxWidth: '390px', background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '24px', boxShadow: '0 12px 30px rgba(0,0,0,0.45)' }}>
+              <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+                <div style={{ fontSize: '2.2rem', marginBottom: '6px' }}>🏭</div>
+                <h1 style={{ fontSize: '1.25rem', margin: '0 0 4px', color: '#f8fafc' }}>Foundry Production Manager</h1>
+                <p style={{ fontSize: '0.82rem', color: '#94a3b8', margin: 0 }}>Authorized Supervisor & Admin Sign-In</p>
+              </div>
+
+              {loginError && (
+                <div style={{ background: 'rgba(248, 113, 113, 0.15)', border: '1px solid #f87171', color: '#fca5a5', padding: '8px 10px', borderRadius: '6px', fontSize: '0.8rem', marginBottom: '14px' }}>
+                  {loginError}
+                </div>
+              )}
+
+              <form onSubmit={handleLogin} style={{ display: 'grid', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: '4px' }}>Employee ID</label>
+                  <input 
+                    type="text" 
+                    placeholder="Enter Employee ID" 
+                    value={loginEmpId} 
+                    onChange={e => setLoginEmpId(e.target.value)} 
+                    style={inputStyle} 
+                    required 
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: '4px' }}>Password (Personal or Universal)</label>
+                  <input 
+                    type="password" 
+                    placeholder="Enter Password" 
+                    value={loginPass} 
+                    onChange={e => setLoginPass(e.target.value)} 
+                    style={inputStyle} 
+                    required 
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: '4px' }}>Shift</label>
+                    <select value={loginShift} onChange={e => setLoginShift(e.target.value)} style={inputStyle}>
+                      <option>Shift 1</option>
+                      <option>Shift 2</option>
+                      <option>Shift 3</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: '4px' }}>Date</label>
+                    <input type="date" value={loginDate} onChange={e => setLoginDate(e.target.value)} style={inputStyle} required />
+                  </div>
+                </div>
+
+                <button type="submit" style={{ ...btnStyle, marginTop: '6px' }}>Sign In</button>
+              </form>
+            </div>
+          </div>
+        );
+      }
+
+      const allMachines = [...decoringMachines, ...rcmMachines];
+      const hasActiveFilters = filterDateMode !== 'ALL' || filterShift !== 'ALL' || filterComponent !== 'ALL' || filterMachine !== 'ALL';
+
+      return (
+        <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+          {/* Header */}
+          <header style={{ background: '#1e293b', borderBottom: '1px solid #334155', padding: '12px 16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h1 style={{ fontSize: '1.05rem', margin: 0, color: '#38bdf8' }}>🏭 Foundry Production Manager</h1>
+                <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '3px' }}>
+                  <b style={{ color: '#f8fafc' }}>{currentUser.name}</b> ({currentUser.empId} • <span style={{ color: currentUser.role === 'Admin' ? '#f59e0b' : '#38bdf8' }}>{currentUser.role}</span>) • <b style={{ color: '#4ade80' }}>{currentUser.shift}</b> • {formatDisplayDate(currentUser.date)}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <button 
+                  onClick={exportStyledExcel} 
+                  style={{ background: '#16a34a', color: '#fff', border: 'none', padding: '7px 12px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  📊 Export Styled Excel
+                </button>
+                <button 
+                  onClick={handleLogout} 
+                  style={{ background: '#334155', color: '#f87171', border: '1px solid #475569', padding: '6px 12px', borderRadius: '6px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Log Out
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Navigation Bar */}
+          <nav style={{ background: '#1e293b', display: 'flex', overflowX: 'auto', borderBottom: '1px solid #334155', padding: '0 8px' }}>
+            {[
+              { id: 'dashboard', label: 'Dashboard' },
+              { id: 'decoring', label: '1. Decoring' },
+              { id: 'rcm', label: '2. RCM' },
+              { id: 'fettling', label: '3. Fettling' },
+              { id: 'ht', label: '4. Heat Treatment' },
+              { id: 'dispatch', label: '5. Dispatch' },
+              ...(currentUser.role === 'Admin' ? [{ id: 'admin', label: '🔐 Admin & Master' }] : [])
+            ].map(t => (
+              <button key={t.id} onClick={() => setActiveTab(t.id)} style={{
+                padding: '12px 14px', border: 'none', background: 'transparent',
+                color: activeTab === t.id ? '#38bdf8' : '#94a3b8',
+                borderBottom: activeTab === t.id ? '2px solid #38bdf8' : '2px solid transparent',
+                fontWeight: activeTab === t.id ? 600 : 400, whiteSpace: 'nowrap', cursor: 'pointer', fontSize: '0.85rem'
+              }}>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Traceability & Date-Range Filter Bar */}
+          {activeTab !== 'admin' && (
+            <div style={{ background: '#0f172a', borderBottom: '1px solid #1e293b', padding: '10px 16px' }}>
+              <div style={{ maxWidth: '1100px', margin: '0 auto', display: 'grid', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '8px', alignItems: 'center' }}>
+                  <select value={filterDateMode} onChange={e => setFilterDateMode(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem', borderColor: filterDateMode !== 'ALL' ? '#38bdf8' : '#334155' }}>
+                    <option value="ALL">📅 All Dates</option>
+                    <option value="TODAY">📅 Today ({formatDisplayDate(todayISO)})</option>
+                    <option value="YESTERDAY">📅 Yesterday ({formatDisplayDate(yesterdayISO)})</option>
+                    <option value="CUSTOM">📅 Custom Date Range</option>
+                  </select>
+                  <select value={filterShift} onChange={e => setFilterShift(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }}>
+                    <option value="ALL">All Shifts</option>
+                    <option value="Shift 1">Shift 1</option>
+                    <option value="Shift 2">Shift 2</option>
+                    <option value="Shift 3">Shift 3</option>
+                  </select>
+                  <select value={filterComponent} onChange={e => setFilterComponent(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }}>
+                    <option value="ALL">All Components</option>
+                    {components.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <select value={filterMachine} onChange={e => setFilterMachine(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }}>
+                    <option value="ALL">All Machines</option>
+                    {allMachines.map(m => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                  {hasActiveFilters && (
+                    <button 
+                      onClick={() => { setFilterDateMode('ALL'); setFilterShift('ALL'); setFilterComponent('ALL'); setFilterMachine('ALL'); }}
+                      style={{ background: '#334155', color: '#f8fafc', border: 'none', padding: '6px 10px', borderRadius: '6px', fontSize: '0.78rem', cursor: 'pointer' }}
+                    >
+                      Reset Filters
+                    </button>
+                  )}
+                </div>
+
+                {filterDateMode === 'CUSTOM' && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', background: '#1e293b', padding: '8px', borderRadius: '6px', border: '1px solid #334155' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '0.75rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>From:</span>
+                      <input type="date" value={filterDateFrom} onChange={e => setFilterDateFrom(e.target.value)} style={{ ...inputStyle, padding: '5px 8px', fontSize: '0.8rem' }} />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '0.75rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>To:</span>
+                      <input type="date" value={filterDateTo} onChange={e => setFilterDateTo(e.target.value)} style={{ ...inputStyle, padding: '5px 8px', fontSize: '0.8rem' }} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Main Workspace */}
+          <main style={{ padding: '16px', maxWidth: '1100px', width: '100%', margin: '0 auto', flex: 1 }}>
+            
+            {/* DASHBOARD */}
+            {activeTab === 'dashboard' && (
+              <div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginBottom: '18px' }}>
+                  <div style={{ background: '#1e293b', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Decoring OK</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#38bdf8', marginTop: '4px' }}>{filteredDec.reduce((a, b) => a + b.ok, 0)}</div>
+                  </div>
+                  <div style={{ background: '#1e293b', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>RCM OK</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#38bdf8', marginTop: '4px' }}>{filteredRcm.reduce((a, b) => a + b.ok, 0)}</div>
+                  </div>
+                  <div style={{ background: '#1e293b', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fettling Primary</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#38bdf8', marginTop: '4px' }}>{filteredFet.reduce((a, b) => a + b.primary, 0)}</div>
+                  </div>
+                  <div style={{ background: '#1e293b', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>HT OK Unload</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#4ade80', marginTop: '4px' }}>{filteredHtUnload.reduce((a, b) => a + b.qty, 0)}</div>
+                  </div>
+                  <div style={{ background: '#1e293b', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Total Dispatched</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#f59e0b', marginTop: '4px' }}>{filteredDisp.reduce((a, b) => a + b.qty, 0)}</div>
+                  </div>
+                </div>
+
+                {/* Component-wise Matrix Table */}
+                <div style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', overflowX: 'auto' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                    <h3 style={{ margin: 0, fontSize: '0.95rem' }}>Component-Wise Production & Dispatch Traceability</h3>
+                    <button onClick={exportStyledExcel} style={{ background: '#0284c7', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: '5px', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}>
+                      Download Colorful .XLSX
+                    </button>
+                  </div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}>
+                        <th style={{ padding: '8px' }}>Component</th>
+                        <th style={{ padding: '8px' }}>Decoring OK</th>
+                        <th style={{ padding: '8px' }}>RCM OK</th>
+                        <th style={{ padding: '8px' }}>Fettling RFD</th>
+                        <th style={{ padding: '8px' }}>HT Unload OK</th>
+                        <th style={{ padding: '8px' }}>Dispatched</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {components.filter(c => filterComponent === 'ALL' || c === filterComponent).map(comp => {
+                        const dOk = filteredDec.filter(l => l.component === comp).reduce((s, l) => s + l.ok, 0);
+                        const rOk = filteredRcm.filter(l => l.component === comp).reduce((s, l) => s + l.ok, 0);
+                        const fRfd = filteredFet.filter(l => l.component === comp).reduce((s, l) => s + l.rfd, 0);
+                        const hUn = filteredHtUnload.filter(l => l.component === comp).reduce((s, l) => s + l.qty, 0);
+                        const disp = filteredDisp.filter(l => l.component === comp).reduce((s, l) => s + l.qty, 0);
+                        if (dOk === 0 && rOk === 0 && fRfd === 0 && hUn === 0 && disp === 0 && filterComponent === 'ALL') return null;
+                        return (
+                          <tr key={comp} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{ padding: '8px', fontWeight: 600, color: '#38bdf8' }}>{comp}</td>
+                            <td style={{ padding: '8px' }}>{dOk}</td>
+                            <td style={{ padding: '8px' }}>{rOk}</td>
+                            <td style={{ padding: '8px' }}>{fRfd}</td>
+                            <td style={{ padding: '8px', color: '#4ade80' }}>{hUn}</td>
+                            <td style={{ padding: '8px', color: '#f59e0b', fontWeight: 700 }}>{disp}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* 1. DECORING */}
+            {activeTab === 'decoring' && (
+              <div>
+                <form onSubmit={saveDec} style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+                  <select value={decForm.machine} onChange={e => setDecForm({...decForm, machine: e.target.value})} style={inputStyle}>
+                    {decoringMachines.map(m => <option key={m}>{m}</option>)}
+                  </select>
+                  <select value={decForm.component} onChange={e => setDecForm({...decForm, component: e.target.value})} style={inputStyle}>
+                    {components.map(c => <option key={c}>{c}</option>)}
+                  </select>
+                  <input type="number" placeholder="OK Qty" value={decForm.ok} onChange={e => setDecForm({...decForm, ok: e.target.value})} style={inputStyle} required />
+                  <input type="number" placeholder="Rejection" value={decForm.rej} onChange={e => setDecForm({...decForm, rej: e.target.value})} style={inputStyle} />
+                  <input type="number" placeholder="Downtime (min)" value={decForm.downtime} onChange={e => setDecForm({...decForm, downtime: e.target.value})} style={inputStyle} />
+                  <input type="text" placeholder="Downtime Reason" value={decForm.reason} onChange={e => setDecForm({...decForm, reason: e.target.value})} style={inputStyle} />
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px' }}>
+                    <button type="submit" style={{ ...btnStyle, background: editDecId ? '#d97706' : '#0284c7' }}>
+                      {editDecId ? 'Update Decoring Entry' : `Save Decoring Entry (${currentUser.name})`}
+                    </button>
+                    {editDecId && (
+                      <button type="button" onClick={() => { setEditDecId(null); setDecForm({ machine: decoringMachines[0] || '', component: components[0] || '', ok: '', rej: '', downtime: '0', reason: '' }); }} style={{ ...btnStyle, background: '#475569', width: 'auto' }}>
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                <div style={{ background: '#1e293b', borderRadius: '8px', overflowX: 'auto', border: '1px solid #334155' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', textAlign: 'left' }}>
+                    <thead><tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}><th style={{padding:'8px'}}>Date / Shift</th><th style={{padding:'8px'}}>Machine</th><th style={{padding:'8px'}}>Part</th><th style={{padding:'8px'}}>OK</th><th style={{padding:'8px'}}>Rej</th><th style={{padding:'8px'}}>Audit Trail</th><th style={{padding:'8px'}}>Actions</th></tr></thead>
+                    <tbody>
+                      {filteredDec.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.7rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'8px'}}>{l.machine}</td>
+                            <td style={{padding:'8px', color:'#38bdf8', fontWeight:600}}>{l.component}</td>
+                            <td style={{padding:'8px', color:'#4ade80', fontWeight:600}}>{l.ok}</td>
+                            <td style={{padding:'8px', color:'#f87171'}}>{l.rej}</td>
+                            <td style={{padding:'8px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditDec(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteDec(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.72rem' }}>🔒 Locked</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* 2. RCM */}
+            {activeTab === 'rcm' && (
+              <div>
+                <form onSubmit={saveRcm} style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+                  <select value={rcmForm.machine} onChange={e => setRcmForm({...rcmForm, machine: e.target.value})} style={inputStyle}>
+                    {rcmMachines.map(m => <option key={m}>{m}</option>)}
+                  </select>
+                  <select value={rcmForm.component} onChange={e => setRcmForm({...rcmForm, component: e.target.value})} style={inputStyle}>
+                    {components.map(c => <option key={c}>{c}</option>)}
+                  </select>
+                  <input type="number" placeholder="OK Qty" value={rcmForm.ok} onChange={e => setRcmForm({...rcmForm, ok: e.target.value})} style={inputStyle} required />
+                  <input type="number" placeholder="Rejection" value={rcmForm.rej} onChange={e => setRcmForm({...rcmForm, rej: e.target.value})} style={inputStyle} />
+                  <input type="number" placeholder="Downtime (min)" value={rcmForm.downtime} onChange={e => setRcmForm({...rcmForm, downtime: e.target.value})} style={inputStyle} />
+                  <input type="text" placeholder="Downtime Reason" value={rcmForm.reason} onChange={e => setRcmForm({...rcmForm, reason: e.target.value})} style={inputStyle} />
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px' }}>
+                    <button type="submit" style={{ ...btnStyle, background: editRcmId ? '#d97706' : '#0284c7' }}>
+                      {editRcmId ? 'Update RCM Entry' : `Save RCM Entry (${currentUser.name})`}
+                    </button>
+                    {editRcmId && (
+                      <button type="button" onClick={() => { setEditRcmId(null); setRcmForm({ machine: rcmMachines[0] || '', component: components[0] || '', ok: '', rej: '', downtime: '0', reason: '' }); }} style={{ ...btnStyle, background: '#475569', width: 'auto' }}>
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                <div style={{ background: '#1e293b', borderRadius: '8px', overflowX: 'auto', border: '1px solid #334155' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', textAlign: 'left' }}>
+                    <thead><tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}><th style={{padding:'8px'}}>Date / Shift</th><th style={{padding:'8px'}}>Machine</th><th style={{padding:'8px'}}>Part</th><th style={{padding:'8px'}}>OK</th><th style={{padding:'8px'}}>Rej</th><th style={{padding:'8px'}}>Audit Trail</th><th style={{padding:'8px'}}>Actions</th></tr></thead>
+                    <tbody>
+                      {filteredRcm.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.7rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'8px'}}>{l.machine}</td>
+                            <td style={{padding:'8px', color:'#38bdf8', fontWeight:600}}>{l.component}</td>
+                            <td style={{padding:'8px', color:'#4ade80', fontWeight:600}}>{l.ok}</td>
+                            <td style={{padding:'8px', color:'#f87171'}}>{l.rej}</td>
+                            <td style={{padding:'8px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditRcm(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteRcm(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.72rem' }}>🔒 Locked</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* 3. FETTLING */}
+            {activeTab === 'fettling' && (
+              <div>
+                <form onSubmit={saveFet} style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+                  <input type="text" placeholder="Operator Name" value={fetForm.operator} onChange={e => setFetForm({...fetForm, operator: e.target.value})} style={inputStyle} required />
+                  <select value={fetForm.component} onChange={e => setFetForm({...fetForm, component: e.target.value})} style={inputStyle}>
+                    {components.map(c => <option key={c}>{c}</option>)}
+                  </select>
+                  <input type="number" placeholder="Primary Qty" value={fetForm.primary} onChange={e => setFetForm({...fetForm, primary: e.target.value})} style={inputStyle} required />
+                  <input type="number" placeholder="RFD Qty" value={fetForm.rfd} onChange={e => setFetForm({...fetForm, rfd: e.target.value})} style={inputStyle} />
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px' }}>
+                    <button type="submit" style={{ ...btnStyle, background: editFetId ? '#d97706' : '#0284c7' }}>
+                      {editFetId ? 'Update Fettling Entry' : `Save Fettling Entry (${currentUser.name})`}
+                    </button>
+                    {editFetId && (
+                      <button type="button" onClick={() => { setEditFetId(null); setFetForm({ operator: '', component: components[0] || '', primary: '', rfd: '' }); }} style={{ ...btnStyle, background: '#475569', width: 'auto' }}>
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                <div style={{ background: '#1e293b', borderRadius: '8px', overflowX: 'auto', border: '1px solid #334155' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', textAlign: 'left' }}>
+                    <thead><tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}><th style={{padding:'8px'}}>Date / Shift</th><th style={{padding:'8px'}}>Operator</th><th style={{padding:'8px'}}>Part</th><th style={{padding:'8px'}}>Primary</th><th style={{padding:'8px'}}>RFD</th><th style={{padding:'8px'}}>Audit Trail</th><th style={{padding:'8px'}}>Actions</th></tr></thead>
+                    <tbody>
+                      {filteredFet.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.7rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'8px'}}>{l.operator}</td>
+                            <td style={{padding:'8px', color:'#38bdf8', fontWeight:600}}>{l.component}</td>
+                            <td style={{padding:'8px'}}>{l.primary}</td>
+                            <td style={{padding:'8px', color:'#4ade80', fontWeight:600}}>{l.rfd}</td>
+                            <td style={{padding:'8px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'8px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditFet(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteFet(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.72rem' }}>🔒 Locked</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* 4. HEAT TREATMENT */}
+            {activeTab === 'ht' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
+                {/* A. HT Loading */}
+                <div style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', overflowX: 'auto' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.92rem', color: '#f59e0b' }}>A. HT Loading</h3>
+                  <form onSubmit={saveHtLoad} style={{ display: 'grid', gap: '8px', marginBottom: '12px' }}>
+                    <select value={htLoadForm.furnace} onChange={e => setHtLoadForm({...htLoadForm, furnace: e.target.value})} style={inputStyle}>{htFurnaces.map(f => <option key={f}>{f}</option>)}</select>
+                    <select value={htLoadForm.component} onChange={e => setHtLoadForm({...htLoadForm, component: e.target.value})} style={inputStyle}>{components.map(c => <option key={c}>{c}</option>)}</select>
+                    <input type="number" placeholder="Loading Qty" value={htLoadForm.qty} onChange={e => setHtLoadForm({...htLoadForm, qty: e.target.value})} style={inputStyle} required />
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button type="submit" style={{...btnStyle, background: '#d97706'}}>{editHtLoadId ? 'Update Loading' : 'Record HT Loading'}</button>
+                      {editHtLoadId && <button type="button" onClick={() => { setEditHtLoadId(null); setHtLoadForm({ furnace: htFurnaces[0] || '', component: components[0] || '', qty: '' }); }} style={{...btnStyle, background: '#475569', width: 'auto'}}>Cancel</button>}
+                    </div>
+                  </form>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem', textAlign: 'left' }}>
+                    <thead><tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}><th style={{padding:'6px'}}>Date/Shift</th><th style={{padding:'6px'}}>Furnace</th><th style={{padding:'6px'}}>Part</th><th style={{padding:'6px'}}>Qty</th><th style={{padding:'6px'}}>Audit</th><th style={{padding:'6px'}}>Act</th></tr></thead>
+                    <tbody>
+                      {filteredHtLoad.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'6px', whiteSpace:'nowrap'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.68rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'6px'}}>{l.furnace}</td>
+                            <td style={{padding:'6px', color:'#38bdf8'}}>{l.component}</td>
+                            <td style={{padding:'6px', fontWeight:600}}>{l.qty}</td>
+                            <td style={{padding:'6px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'6px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditHtLoad(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteHtLoad(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.7rem' }}>🔒</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* B. HT Unloading */}
+                <div style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', overflowX: 'auto' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.92rem', color: '#4ade80' }}>B. HT Unloading (OK Qty Only)</h3>
+                  <form onSubmit={saveHtUnload} style={{ display: 'grid', gap: '8px', marginBottom: '12px' }}>
+                    <select value={htUnloadForm.furnace} onChange={e => setHtUnloadForm({...htUnloadForm, furnace: e.target.value})} style={inputStyle}>{htFurnaces.map(f => <option key={f}>{f}</option>)}</select>
+                    <select value={htUnloadForm.component} onChange={e => setHtUnloadForm({...htUnloadForm, component: e.target.value})} style={inputStyle}>{components.map(c => <option key={c}>{c}</option>)}</select>
+                    <input type="number" placeholder="OK Qty" value={htUnloadForm.qty} onChange={e => setHtUnloadForm({...htUnloadForm, qty: e.target.value})} style={inputStyle} required />
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button type="submit" style={{...btnStyle, background: '#16a34a'}}>{editHtUnloadId ? 'Update Unloading' : 'Record HT Unloading OK'}</button>
+                      {editHtUnloadId && <button type="button" onClick={() => { setEditHtUnloadId(null); setHtUnloadForm({ furnace: htFurnaces[0] || '', component: components[0] || '', qty: '' }); }} style={{...btnStyle, background: '#475569', width: 'auto'}}>Cancel</button>}
+                    </div>
+                  </form>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem', textAlign: 'left' }}>
+                    <thead><tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}><th style={{padding:'6px'}}>Date/Shift</th><th style={{padding:'6px'}}>Furnace</th><th style={{padding:'6px'}}>Part</th><th style={{padding:'6px'}}>OK</th><th style={{padding:'6px'}}>Audit</th><th style={{padding:'6px'}}>Act</th></tr></thead>
+                    <tbody>
+                      {filteredHtUnload.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'6px', whiteSpace:'nowrap'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.68rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'6px'}}>{l.furnace}</td>
+                            <td style={{padding:'6px', color:'#38bdf8'}}>{l.component}</td>
+                            <td style={{padding:'6px', color:'#4ade80', fontWeight:600}}>{l.qty}</td>
+                            <td style={{padding:'6px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'6px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditHtUnload(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteHtUnload(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.7rem' }}>🔒</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* 5. DISPATCH */}
+            {activeTab === 'dispatch' && (
+              <div>
+                <div style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '16px' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem', color: '#4ade80' }}>
+                    {editDispId ? 'Edit Dispatched Entry' : 'Record Dispatched Component'}
+                  </h3>
+                  <form onSubmit={saveDisp} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '4px' }}>Component Name</label>
+                      <select value={dispForm.component} onChange={e => setDispForm({...dispForm, component: e.target.value})} style={inputStyle}>
+                        {components.map(c => <option key={c}>{c}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8', marginBottom: '4px' }}>Dispatched Qty</label>
+                      <input type="number" placeholder="0" value={dispForm.qty} onChange={e => setDispForm({...dispForm, qty: e.target.value})} style={inputStyle} required />
+                    </div>
+                    <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '8px' }}>
+                      <button type="submit" style={{...btnStyle, background: editDispId ? '#d97706' : '#16a34a'}}>
+                        {editDispId ? 'Update Dispatch Entry' : 'Save Dispatch Entry'}
+                      </button>
+                      {editDispId && (
+                        <button type="button" onClick={() => { setEditDispId(null); setDispForm({ component: components[0] || '', qty: '' }); }} style={{...btnStyle, background: '#475569', width: 'auto'}}>
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </div>
+
+                <div style={{ background: '#1e293b', padding: '14px', borderRadius: '8px', border: '1px solid #334155', overflowX: 'auto' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem' }}>Dispatched Components Log</h3>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}>
+                        <th style={{padding:'10px'}}>Date / Shift</th>
+                        <th style={{padding:'10px'}}>Component Name</th>
+                        <th style={{padding:'10px'}}>Dispatched Qty</th>
+                        <th style={{padding:'10px'}}>Audit Trail</th>
+                        <th style={{padding:'10px'}}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredDisp.map(l => {
+                        const allowed = canModifyEntry(l);
+                        return (
+                          <tr key={l.id} style={{ borderBottom: '1px solid #334155' }}>
+                            <td style={{padding:'10px', whiteSpace:'nowrap', fontSize:'0.8rem'}}>{formatDisplayDate(l.date)}<div style={{fontSize:'0.7rem', color:'#94a3b8'}}>{l.shift}</div></td>
+                            <td style={{padding:'10px', color:'#38bdf8', fontWeight:600}}>{l.component}</td>
+                            <td style={{padding:'10px', color:'#4ade80', fontWeight:700}}>{l.qty}</td>
+                            <td style={{padding:'10px'}}>{renderAuditCell(l)}</td>
+                            <td style={{padding:'10px', whiteSpace:'nowrap'}}>
+                              {allowed ? (
+                                <>
+                                  <button onClick={() => startEditDisp(l)} style={miniBtn('#0284c7')}>Edit</button>
+                                  <button onClick={() => deleteDisp(l)} style={miniBtn('#dc2626')}>Del</button>
+                                </>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '0.75rem' }}>🔒 Locked</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* ADMIN ACCESS & MASTER DATA CONTROL PANEL */}
+            {activeTab === 'admin' && currentUser.role === 'Admin' && (
+              <div style={{ display: 'grid', gap: '16px' }}>
+                {adminMsg && (
+                  <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #38bdf8', color: '#bae6fd', padding: '10px 14px', borderRadius: '8px', fontSize: '0.85rem' }}>
+                    {adminMsg}
+                  </div>
+                )}
+
+                {/* DYNAMIC MASTER DATA MANAGER (COMPONENTS, MACHINES, FURNACES) */}
+                <div style={{ background: '#1e293b', padding: '16px', borderRadius: '8px', border: '1px solid #334155' }}>
+                  <h3 style={{ margin: '0 0 12px', fontSize: '1rem', color: '#38bdf8' }}>🏭 Master Data Manager (Components, Machines & Furnaces)</h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
+                    
+                    {/* Components Master */}
+                    <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#f8fafc', marginBottom: '8px' }}>Components ({components.length})</div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+                        <input type="text" placeholder="Add Component..." value={newCompName} onChange={e => setNewCompName(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }} />
+                        <button type="button" onClick={() => addMasterItem(newCompName, components, setComponents, setNewCompName, 'Component')} style={{ ...btnStyle, width: 'auto', padding: '6px 10px', fontSize: '0.8rem', background: '#16a34a' }}>Add</button>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {components.map(c => (
+                          <span key={c} style={tagPill}>
+                            {c}
+                            <button onClick={() => removeMasterItem(c, components, setComponents, 'Component')} style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0, fontWeight: 700 }}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Decoring Machines Master */}
+                    <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#f8fafc', marginBottom: '8px' }}>Decoring Machines ({decoringMachines.length})</div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+                        <input type="text" placeholder="Add Decoring Machine..." value={newDecMachine} onChange={e => setNewDecMachine(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }} />
+                        <button type="button" onClick={() => addMasterItem(newDecMachine, decoringMachines, setDecoringMachines, setNewDecMachine, 'Decoring Machine')} style={{ ...btnStyle, width: 'auto', padding: '6px 10px', fontSize: '0.8rem', background: '#16a34a' }}>Add</button>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {decoringMachines.map(m => (
+                          <span key={m} style={tagPill}>
+                            {m}
+                            <button onClick={() => removeMasterItem(m, decoringMachines, setDecoringMachines, 'Decoring Machine')} style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0, fontWeight: 700 }}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* RCM Machines Master */}
+                    <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#f8fafc', marginBottom: '8px' }}>RCM Machines ({rcmMachines.length})</div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+                        <input type="text" placeholder="Add RCM Machine..." value={newRcmMachine} onChange={e => setNewRcmMachine(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }} />
+                        <button type="button" onClick={() => addMasterItem(newRcmMachine, rcmMachines, setRcmMachines, setNewRcmMachine, 'RCM Machine')} style={{ ...btnStyle, width: 'auto', padding: '6px 10px', fontSize: '0.8rem', background: '#16a34a' }}>Add</button>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {rcmMachines.map(m => (
+                          <span key={m} style={tagPill}>
+                            {m}
+                            <button onClick={() => removeMasterItem(m, rcmMachines, setRcmMachines, 'RCM Machine')} style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0, fontWeight: 700 }}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* HT Furnaces Master */}
+                    <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155' }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#f8fafc', marginBottom: '8px' }}>HT Furnaces ({htFurnaces.length})</div>
+                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+                        <input type="text" placeholder="Add HT Furnace..." value={newHtFurnace} onChange={e => setNewHtFurnace(e.target.value)} style={{ ...inputStyle, padding: '6px 8px', fontSize: '0.8rem' }} />
+                        <button type="button" onClick={() => addMasterItem(newHtFurnace, htFurnaces, setHtFurnaces, setNewHtFurnace, 'HT Furnace')} style={{ ...btnStyle, width: 'auto', padding: '6px 10px', fontSize: '0.8rem', background: '#16a34a' }}>Add</button>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {htFurnaces.map(f => (
+                          <span key={f} style={tagPill}>
+                            {f}
+                            <button onClick={() => removeMasterItem(f, htFurnaces, setHtFurnaces, 'HT Furnace')} style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0, fontWeight: 700 }}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+
+                {/* ACCESS & PASSWORD MANAGEMENT */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
+                  {/* Universal Password Control */}
+                  <div style={{ background: '#1e293b', padding: '16px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <h3 style={{ margin: '0 0 8px', fontSize: '0.95rem', color: '#f59e0b' }}>🔑 Universal Supervisor Password</h3>
+                    <p style={{ fontSize: '0.78rem', color: '#94a3b8', margin: '0 0 12px' }}>
+                      Any active colleague with a registered Employee ID can log in using this Universal Password (unless given their own personal password).
+                    </p>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input 
+                        type="text" 
+                        value={universalPassword} 
+                        onChange={e => setUniversalPassword(e.target.value)} 
+                        style={inputStyle} 
+                        placeholder="Universal Password"
+                      />
+                      <button 
+                        type="button" 
+                        onClick={() => setAdminMsg(`Universal Password updated to "${universalPassword}"`)} 
+                        style={{ ...btnStyle, width: 'auto', background: '#d97706' }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Grant New Supervisor / Colleague Access */}
+                  <div style={{ background: '#1e293b', padding: '16px', borderRadius: '8px', border: '1px solid #334155' }}>
+                    <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem', color: '#4ade80' }}>➕ Give Access to Colleague</h3>
+                    <form onSubmit={handleAddUser} style={{ display: 'grid', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <input type="text" placeholder="Employee ID (e.g. SUP03)" value={newUserForm.empId} onChange={e => setNewUserForm({...newUserForm, empId: e.target.value})} style={inputStyle} required />
+                        <input type="text" placeholder="Full Name" value={newUserForm.name} onChange={e => setNewUserForm({...newUserForm, name: e.target.value})} style={inputStyle} required />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <input type="text" placeholder="Personal Pass (Optional)" value={newUserForm.password} onChange={e => setNewUserForm({...newUserForm, password: e.target.value})} style={inputStyle} />
+                        <select value={newUserForm.role} onChange={e => setNewUserForm({...newUserForm, role: e.target.value})} style={inputStyle}>
+                          <option value="Supervisor">Supervisor</option>
+                          <option value="Admin">Admin</option>
+                        </select>
+                      </div>
+                      <button type="submit" style={{ ...btnStyle, background: '#16a34a' }}>Grant Login Access</button>
+                    </form>
+                  </div>
+                </div>
+
+                {/* Reset Individual Password */}
+                <div style={{ background: '#1e293b', padding: '16px', borderRadius: '8px', border: '1px solid #334155' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem', color: '#38bdf8' }}>🔄 Reset User Password</h3>
+                  <form onSubmit={handleResetUserPassword} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+                    <select value={resetTargetId} onChange={e => setResetTargetId(e.target.value)} style={inputStyle} required>
+                      <option value="">-- Select Employee ID --</option>
+                      {users.map(u => <option key={u.id} value={u.id}>{u.empId} — {u.name} ({u.role})</option>)}
+                    </select>
+                    <input type="text" placeholder="New Password (blank = Universal only)" value={resetNewPass} onChange={e => setResetNewPass(e.target.value)} style={inputStyle} />
+                    <button type="submit" style={btnStyle}>Reset Password</button>
+                  </form>
+                </div>
+
+                {/* Registered Users Table */}
+                <div style={{ background: '#1e293b', padding: '16px', borderRadius: '8px', border: '1px solid #334155', overflowX: 'auto' }}>
+                  <h3 style={{ margin: '0 0 10px', fontSize: '0.95rem' }}>Authorized Personnel List</h3>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}>
+                        <th style={{padding:'8px'}}>Emp ID</th>
+                        <th style={{padding:'8px'}}>Name</th>
+                        <th style={{padding:'8px'}}>Role</th>
+                        <th style={{padding:'8px'}}>Password Mode</th>
+                        <th style={{padding:'8px'}}>Status</th>
+                        <th style={{padding:'8px'}}>Manage</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {users.map(u => (
+                        <tr key={u.id} style={{ borderBottom: '1px solid #334155' }}>
+                          <td style={{padding:'8px', fontWeight:700, color:'#38bdf8'}}>{u.empId}</td>
+                          <td style={{padding:'8px'}}>{u.name}</td>
+                          <td style={{padding:'8px', color: u.role === 'Admin' ? '#f59e0b' : '#cbd5e1'}}>{u.role}</td>
+                          <td style={{padding:'8px', fontSize:'0.78rem', color:'#94a3b8'}}>
+                            {u.password ? `Personal (${u.password})` : `Universal (${universalPassword})`}
+                          </td>
+                          <td style={{padding:'8px'}}>
+                            <span style={{ color: u.active ? '#4ade80' : '#f87171', fontWeight: 600 }}>
+                              {u.active ? 'Active' : 'Blocked'}
+                            </span>
+                          </td>
+                          <td style={{padding:'8px', whiteSpace:'nowrap'}}>
+                            {u.empId !== 'ADMIN' && (
+                              <>
+                                <button onClick={() => toggleUserActive(u.id)} style={miniBtn(u.active ? '#d97706' : '#16a34a')}>
+                                  {u.active ? 'Block' : 'Enable'}
+                                </button>
+                                <button onClick={() => deleteUser(u.id)} style={miniBtn('#dc2626')}>Remove</button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+          </main>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
